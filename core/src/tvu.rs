@@ -24,7 +24,8 @@ use {
         pubkeys::VerifiedVotorSlotsMessage,
         rewards::RewardInput,
     },
-    agave_event_system::EventSystem,
+    agave_event_system::{EventSystem, StreamConfig},
+    agave_event_types::votor::{CERTIFICATE_OBSERVED_STREAM, CertificateObserved},
     agave_jemalloc::jemalloc::Arena,
     agave_votor::{
         event::{LatestSwitchRequest, LeaderWindowInfo, VotorEventReceiver, VotorEventSender},
@@ -454,7 +455,18 @@ impl Tvu {
             EvictingSender::new_bounded(MAX_ALPENGLOW_PACKET_NUM);
         let (footer_certs_sender, footer_certs_receiver) = bounded(MAX_ALPENGLOW_PACKET_NUM);
 
+        let certificate_publisher_factory = event_system
+            .create_stream::<CertificateObserved>(
+                CERTIFICATE_OBSERVED_STREAM,
+                StreamConfig {
+                    capacity: 1024,
+                    publisher_slots: 1,
+                    subscriber_slots: 8,
+                },
+            )
+            .map_err(|err| format!("Failed to create Votor certificate stream: {err}"))?;
         let votor_config = VotorConfig {
+            certificate_publisher_factory,
             exit: exit.clone(),
             vote_history_service_exit_backpressure,
             validator_exit,

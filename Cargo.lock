@@ -170,7 +170,9 @@ name = "agave-event-types"
 version = "5.0.0-alpha.2"
 dependencies = [
  "agave-event-system",
+ "agave-event-types",
  "solana-clock",
+ "tempfile",
 ]
 
 [[package]]
@@ -574,6 +576,8 @@ name = "agave-votor"
 version = "5.0.0-alpha.2"
 dependencies = [
  "agave-bls-sigverify",
+ "agave-event-system",
+ "agave-event-types",
  "agave-logger",
  "agave-math-utils",
  "agave-votor",

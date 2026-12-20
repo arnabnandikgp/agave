@@ -23,3 +23,6 @@
 
 /// Slot lifecycle events published by replay.
 pub mod replay;
+
+/// Certificate observations from the local consensus pool.
+pub mod votor;

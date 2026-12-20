@@ -70,6 +70,8 @@ use {
         rewards::RewardInput,
         sig_verified_messages::SigVerifiedBatch,
     },
+    agave_event_system::PublisherFactory,
+    agave_event_types::votor::CertificateObserved,
     agave_votor_messages::{
         certificate::Certificate,
         consensus_message::{Block, VoteMessage},
@@ -121,6 +123,7 @@ impl Drop for ExitOnDrop {
 
 /// Inputs to Votor
 pub struct VotorConfig {
+    pub certificate_publisher_factory: PublisherFactory<CertificateObserved>,
     pub exit: Arc<AtomicBool>,
     pub vote_history_service_exit_backpressure: Option<Arc<AtomicBool>>,
     pub validator_exit: Arc<RwLock<Exit>>,
@@ -188,6 +191,7 @@ pub struct Votor {
 impl Votor {
     pub fn new(config: VotorConfig) -> Self {
         let VotorConfig {
+            certificate_publisher_factory,
             exit,
             vote_history_service_exit_backpressure,
             validator_exit,
@@ -296,6 +300,7 @@ impl Votor {
         let root_bank = sharable_banks.root();
 
         let consensus_pool_context = ConsensusPoolContext {
+            certificate_publisher_factory,
             exit: exit.clone(),
             validator_exit,
             generated_cert_types,

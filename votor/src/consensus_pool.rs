@@ -2,6 +2,7 @@
 use {
     crate::{
         consensus_pool::{
+            certificate_publisher::CertificatePublisher,
             parent_ready_tracker::{ParentReady, ParentReadyTracker},
             slot_stake_counters::SlotStakeCounters,
             stats::ConsensusPoolStats,
@@ -11,6 +12,8 @@ use {
         event::{FinalizationType, VotorEvent},
     },
     agave_bls_sigverify::generated_cert_types::GeneratedCertTypes,
+    agave_event_system::publisher::Publisher,
+    agave_event_types::votor::{CertificateObserved, CertificateOrigin},
     agave_votor_messages::{
         certificate::{
             CertSignature, Certificate, CertificateType, FastFinalizeCert, FinalizeCert, NotarCert,
@@ -30,6 +33,7 @@ use {
     thiserror::Error,
 };
 
+mod certificate_publisher;
 pub(crate) mod parent_ready_tracker;
 mod slot_stake_counters;
 mod stats;
@@ -63,6 +67,7 @@ pub(crate) struct ConsensusPool {
     cluster_info: Arc<ClusterInfo>,
     // Vote pools to do bean counting for votes.
     vote_pools: VotePools,
+    certificate_publisher: CertificatePublisher,
     /// Completed certificates
     completed_certificates: BTreeMap<CertificateType, Arc<Certificate>>,
     /// Set of certs that the pool has generated itself.  Used to inform the bls sigverifier so it
@@ -94,6 +99,7 @@ impl ConsensusPool {
         root: &Bank,
         generated_cert_types: Arc<GeneratedCertTypes>,
         initial_parent_ready: ParentReady,
+        certificate_publisher: Publisher<CertificateObserved>,
     ) -> Self {
         let parent_ready_tracker =
             ParentReadyTracker::new(cluster_info.clone(), root.slot(), initial_parent_ready);
@@ -102,6 +108,7 @@ impl ConsensusPool {
             cluster_info,
             vote_pools: VotePools::new(root.slot()),
             completed_certificates: BTreeMap::new(),
+            certificate_publisher: CertificatePublisher::Stream(certificate_publisher),
             highest_finalized_slot_cert: None,
             parent_ready_tracker,
             stats: ConsensusPoolStats::default(),
@@ -131,6 +138,7 @@ impl ConsensusPool {
         &mut self,
         root_bank: &Bank,
         cert: Arc<Certificate>,
+        origin: CertificateOrigin,
         events: &mut Vec<VotorEvent>,
     ) {
         trace!(
@@ -138,8 +146,14 @@ impl ConsensusPool {
             self.cluster_info.id(),
             cert.cert_type
         );
-        self.completed_certificates
-            .insert(cert.cert_type, cert.clone());
+        if self
+            .completed_certificates
+            .insert(cert.cert_type, cert.clone())
+            .is_none()
+        {
+            self.certificate_publisher
+                .observe(&cert, origin, &mut self.stats);
+        }
         match cert.cert_type {
             CertificateType::NotarizeFallback(block) => {
                 events.push(VotorEvent::BlockNotarFallback(block));
@@ -271,7 +285,9 @@ impl ConsensusPool {
                 }
                 new_certs
             }
-            PoolMessage::Certificates(certs) => self.add_certs(root_bank, certs, events),
+            PoolMessage::Certificates { certs, origin } => {
+                self.add_certs(root_bank, certs, origin, events)
+            }
         };
         // If we have a new highest finalized slot, return it
         let new_finalized_slot = if self.highest_finalized_slot() > current_highest_finalized_slot {
@@ -320,7 +336,12 @@ impl ConsensusPool {
         );
         let new_cert = new_cert.map(|cert| {
             let cert = Arc::new(cert);
-            self.insert_certificate(root_bank, cert.clone(), events);
+            self.insert_certificate(
+                root_bank,
+                cert.clone(),
+                CertificateOrigin::BuiltHere,
+                events,
+            );
             self.generated_cert_types.insert_cert(cert.cert_type);
             self.stats.incr_generated_cert(&cert.cert_type);
             cert
@@ -333,6 +354,7 @@ impl ConsensusPool {
         &mut self,
         root_bank: &Bank,
         certs: impl IntoIterator<Item = Certificate>,
+        origin: CertificateOrigin,
         events: &mut Vec<VotorEvent>,
     ) -> Vec<Arc<Certificate>> {
         let mut new_certs = vec![];
@@ -355,7 +377,7 @@ impl ConsensusPool {
             }
             self.stats.incr_ingested_cert(cert_type);
             let cert = Arc::new(cert);
-            self.insert_certificate(root_bank, cert.clone(), events);
+            self.insert_certificate(root_bank, cert.clone(), origin, events);
             new_certs.push(cert);
         }
         new_certs
@@ -569,6 +591,7 @@ impl ConsensusPool {
 
 #[cfg(test)]
 mod tests {
+    mod certificate_observation;
     use {
         super::*,
         crate::tests::get_cluster_info,
@@ -640,6 +663,7 @@ mod tests {
                     &root_bank,
                     generated_cert_types.clone(),
                     initial_parent_ready,
+                    Publisher::stub(),
                 ),
                 bank_forks,
                 generated_cert_types,
@@ -702,7 +726,9 @@ mod tests {
                 }
                 SigVerifiedBatch::Certificates(certs) => {
                     let mut events = vec![];
-                    let new_certs = self.pool.add_certs(&bank, certs, &mut events);
+                    let new_certs =
+                        self.pool
+                            .add_certs(&bank, certs, CertificateOrigin::Received, &mut events);
                     (new_certs, events)
                 }
             };
@@ -1117,7 +1143,12 @@ mod tests {
                 signature: BLSSignature([0; BLS_SIGNATURE_AFFINE_SIZE]),
                 bitmap: dummy_bitmap(),
             }];
-            ctx.pool.add_certs(&bank, notarize_cert, &mut vec![]);
+            ctx.pool.add_certs(
+                &bank,
+                notarize_cert,
+                CertificateOrigin::Received,
+                &mut vec![],
+            );
         }
 
         let highest_slot_fn = match &vote {
@@ -1780,7 +1811,8 @@ mod tests {
             signature: BLSSignature([0; BLS_SIGNATURE_AFFINE_SIZE]),
             bitmap: dummy_bitmap(),
         }];
-        ctx.pool.add_certs(&new_bank, cert, &mut vec![]);
+        ctx.pool
+            .add_certs(&new_bank, cert, CertificateOrigin::Received, &mut vec![]);
         assert_eq!(ctx.pool.stats.out_of_range_certs, 1);
     }
 

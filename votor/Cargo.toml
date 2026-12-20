@@ -34,6 +34,8 @@ stable-abi = [
 
 [dependencies]
 agave-bls-sigverify = { workspace = true }
+agave-event-system = { workspace = true }
+agave-event-types = { workspace = true }
 agave-logger = { workspace = true }
 agave-math-utils = { workspace = true }
 agave-votor-messages = { workspace = true }
@@ -76,6 +78,7 @@ tokio = { workspace = true, features = ["sync", "rt"] }
 wincode = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
+agave-event-types = { workspace = true, features = ["dev-context-only-utils"] }
 agave-logger = { path = "../logger", features = ["agave-unstable-api", "auto-color"] }
 agave-votor = { path = ".", features = ["dev-context-only-utils"] }
 agave-votor-transport = { path = "../votor-transport", features = ["agave-unstable-api", "dev-context-only-utils"] }
