@@ -34,6 +34,8 @@ stable-abi = [
 
 [dependencies]
 agave-bls-sigverify = { workspace = true }
+agave-event-system = { workspace = true }
+agave-event-types = { workspace = true }
 agave-logger = { workspace = true }
 agave-math-utils = { workspace = true }
 agave-votor-messages = { workspace = true }

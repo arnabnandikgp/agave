@@ -471,6 +471,8 @@ name = "agave-votor"
 version = "5.0.0-alpha.2"
 dependencies = [
  "agave-bls-sigverify",
+ "agave-event-system",
+ "agave-event-types",
  "agave-logger",
  "agave-math-utils",
  "agave-votor-messages",

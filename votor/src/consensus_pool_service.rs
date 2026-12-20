@@ -24,6 +24,8 @@ use {
         generated_cert_types::GeneratedCertTypes,
         sig_verified_messages::{SigVerifiedBatch, VoteAggregate},
     },
+    agave_event_system::PublisherFactory,
+    agave_event_types::votor::{CertificateObserved, CertificateOrigin},
     agave_votor_messages::{
         certificate::Certificate,
         consensus_message::{Block, VoteMessage},
@@ -69,7 +71,10 @@ impl PoolVote {
 
 pub(crate) enum PoolMessage {
     Votes(Vec<PoolVote>),
-    Certificates(Vec<Certificate>),
+    Certificates {
+        certs: Vec<Certificate>,
+        origin: CertificateOrigin,
+    },
 }
 
 /// Maximum number of messages to process from a selected message channel before
@@ -83,6 +88,7 @@ const ADDITIONAL_MESSAGES_PER_RECEIVE: u64 = MAX_MESSAGES_PER_RECEIVE - 1;
 
 /// Inputs for the consensus pool and consensus pool service
 pub(crate) struct ConsensusPoolContext {
+    pub(crate) certificate_publisher_factory: PublisherFactory<CertificateObserved>,
     pub(crate) exit: Arc<AtomicBool>,
     pub(crate) validator_exit: Arc<RwLock<Exit>>,
     pub(crate) generated_cert_types: Arc<GeneratedCertTypes>,
@@ -115,6 +121,9 @@ impl ConsensusPoolContext {
             &root_bank,
             self.generated_cert_types.clone(),
             initial_parent_ready,
+            self.certificate_publisher_factory
+                .try_create_publisher()
+                .expect("fresh Votor stream has one publisher slot"),
         )
     }
 
@@ -583,7 +592,10 @@ impl ConsensusPoolService {
                 .take(ADDITIONAL_MESSAGES_PER_RECEIVE as usize),
         ) {
             footer_certs_received = footer_certs_received.saturating_add(1);
-            let pool_msg = PoolMessage::Certificates(certs.to_vec());
+            let pool_msg = PoolMessage::Certificates {
+                certs: certs.to_vec(),
+                origin: CertificateOrigin::Footer,
+            };
             let root_bank = ctx.sharable_banks.root();
             let (new_finalized_slot, mut new_certs_to_send) = Self::add_pool_msg(
                 &root_bank,
@@ -632,7 +644,10 @@ impl ConsensusPoolService {
                 SigVerifiedBatch::Certificates(certs) => {
                     stats.certs_received += certs.len() as u64;
                     msgs_received = msgs_received.saturating_add(certs.len() as u64);
-                    PoolMessage::Certificates(certs)
+                    PoolMessage::Certificates {
+                        certs,
+                        origin: CertificateOrigin::Received,
+                    }
                 }
             };
             let root_bank = ctx.sharable_banks.root();
@@ -697,6 +712,8 @@ mod tests {
         super::*,
         crate::tests::{get_cluster_info, new_vote_aggregate},
         agave_bls_sigverify::bls_sigverifier::MAX_VOTE_SLOT_DISTANCE_FROM_ROOT,
+        agave_event_system::{EventSystem, StreamConfig},
+        agave_event_types::votor::CERTIFICATE_OBSERVED_STREAM,
         agave_votor_messages::{
             certificate::CertificateType,
             consensus_message::{BLS_KEYPAIR_DERIVE_SEED, BlockId, VoteMessage},
@@ -770,6 +787,16 @@ mod tests {
 
             let root_bank = sharable_banks.root();
             let ctx = ConsensusPoolContext {
+                certificate_publisher_factory: EventSystem::stub()
+                    .create_stream(
+                        CERTIFICATE_OBSERVED_STREAM,
+                        StreamConfig {
+                            capacity: 1024,
+                            publisher_slots: 1,
+                            subscriber_slots: 8,
+                        },
+                    )
+                    .unwrap(),
                 exit: Arc::new(AtomicBool::new(false)),
                 validator_exit: Arc::default(),
                 generated_cert_types,
@@ -980,7 +1007,10 @@ mod tests {
         let (new_finalized_slot, new_certificates_to_send) = ConsensusPoolService::add_pool_msg(
             &root_bank,
             &ctx.ctx.cluster_info.id(),
-            PoolMessage::Certificates(vec![skip_certificate]),
+            PoolMessage::Certificates {
+                certs: vec![skip_certificate],
+                origin: CertificateOrigin::Received,
+            },
             &mut ctx.consensus_pool,
             &mut events,
             &mut stats,
@@ -1204,7 +1234,10 @@ mod tests {
             ConsensusPoolService::add_pool_msg(
                 &root_bank,
                 &ctx.ctx.cluster_info.id(),
-                PoolMessage::Certificates(vec![skip_certificate]),
+                PoolMessage::Certificates {
+                    certs: vec![skip_certificate],
+                    origin: CertificateOrigin::Received,
+                },
                 &mut ctx.consensus_pool,
                 &mut events,
                 &mut stats,
