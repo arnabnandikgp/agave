@@ -173,15 +173,31 @@ fn accept(ctx: &mut TestContext, cert: &Certificate, origin: CertificateOrigin) 
 #[test]
 fn test_observer_does_not_change_consensus() {
     use CertificateType::*;
-    let block = Block::new_unique(6);
-    let inputs = [Finalize(6), Notarize(block), FinalizeFast(block), Skip(8)];
+    let slow = Block::new_unique(6);
+    let fast = Block::new_unique(10);
+    let reverse = Block::new_unique(14);
+    let inputs = [
+        Finalize(6),
+        Notarize(slow),
+        FinalizeFast(slow),
+        Skip(8),
+        FinalizeFast(fast),
+        Notarize(fast),
+        Finalize(10),
+        Notarize(reverse),
+        Finalize(14),
+        FinalizeFast(reverse),
+        Finalize(18),
+        NotarizeFallback(Block::new_unique(22)),
+    ];
+    let count = inputs.len() as u64;
     let run = |publisher| {
         let mut ctx = TestContext::new();
         ctx.pool.certificate_publisher = publisher;
         let outcomes =
             inputs.map(|kind| accept(&mut ctx, &certificate(kind), CertificateOrigin::Received));
         assert_eq!(ctx.pool.completed_certificates.len(), inputs.len());
-        assert_eq!(ctx.pool.stats.incoming_certs, 4);
+        assert_eq!(ctx.pool.stats.incoming_certs as u64, count);
         (ctx, outcomes)
     };
     let (off, baseline) = run(CertificatePublisher::Stream(Publisher::stub()));
@@ -189,9 +205,13 @@ fn test_observer_does_not_change_consensus() {
     assert_eq!(baseline[0].highest, None);
     assert_eq!(baseline[1].highest, Some(FinalizedSlot::Slow(6)));
     assert_eq!(baseline[2].highest, Some(FinalizedSlot::Fast(6)));
+    assert_eq!(baseline[4].highest, Some(FinalizedSlot::Fast(10)));
+    assert_eq!(baseline[6].highest, Some(FinalizedSlot::Fast(10)));
+    assert_eq!(baseline[8].highest, Some(FinalizedSlot::Slow(14)));
+    assert_eq!(baseline[11].highest, Some(FinalizedSlot::Fast(14)));
     for (publisher, sends, errors) in [
         (recorder(|| Ok(())), 0, 0),
-        (recorder(|| Err(PublishError::FailedToSend)), 4, 0),
+        (recorder(|| Err(PublishError::FailedToSend)), count, 0),
         (
             recorder(|| {
                 Err(PublishError::Serialization(wincode::WriteError::Custom(
@@ -199,7 +219,7 @@ fn test_observer_does_not_change_consensus() {
                 )))
             }),
             0,
-            4,
+            count,
         ),
     ] {
         let (ctx, outcomes) = run(publisher);
@@ -209,9 +229,69 @@ fn test_observer_does_not_change_consensus() {
             off.pool.completed_certificates
         );
         let stats = &ctx.pool.stats;
-        assert_eq!(stats.observation_attempts, 4);
+        assert_eq!(stats.observation_attempts, count);
         assert_eq!(stats.observation_failed_sends, sends);
         assert_eq!(stats.observation_serialization_failures, errors);
-        assert_eq!(recorded(&ctx.pool).len(), 4);
+        assert_eq!(recorded(&ctx.pool).len(), inputs.len());
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_certificate_observation_linux_pressure() {
+    use agave_event_types::votor::test_utils::TestStream;
+
+    let stream = TestStream::new(4);
+    let mut ctx = TestContext::new();
+    let mut off = TestContext::new();
+    let publisher = stream.factory.try_create_publisher().unwrap();
+    ctx.pool.certificate_publisher = CertificatePublisher::Stream(publisher);
+    stream.enable();
+    let mut reader = stream.attach(
+        "consensus_pool_service::tests::certificate_observation_linux::test_certificate_reader",
+    );
+    let mut expected = vec![];
+    let origin = CertificateOrigin::Received;
+    // The attached reader stays parked until an actual failed offer.
+    for slot in 6..30 {
+        let cert = certificate(CertificateType::FinalizeFast(Block::new_unique(slot)));
+        assert_eq!(
+            accept(&mut ctx, &cert, origin),
+            accept(&mut off, &cert, origin)
+        );
+        if ctx.pool.stats.observation_failed_sends != 0 {
+            break;
+        }
+        expected.push(cert);
+    }
+    assert!(!expected.is_empty());
+    assert_eq!(ctx.pool.stats.observation_failed_sends, 1);
+    reader.drain();
+    let recovery = certificate(CertificateType::FinalizeFast(Block::new_unique(31)));
+    assert_eq!(
+        accept(&mut ctx, &recovery, origin),
+        accept(&mut off, &recovery, origin)
+    );
+    expected.push(recovery);
+    let stats = &ctx.pool.stats;
+    assert_eq!(stats.observation_failed_sends, 1);
+    assert_eq!(stats.observation_serialization_failures, 0);
+    assert_eq!(
+        stats.observation_attempts,
+        (expected.len() as u64).saturating_add(1)
+    );
+    assert_eq!(
+        ctx.pool.completed_certificates,
+        off.pool.completed_certificates
+    );
+    assert_eq!(off.pool.stats.observation_attempts, 0);
+    let records = reader.finish(1);
+    assert_eq!(records.len(), expected.len());
+    for (event, cert) in records.iter().zip(expected) {
+        check_record(event, &cert, origin);
+    }
+    println!(
+        "pressure attempts={} failed={} incomplete=true recovered=true",
+        stats.observation_attempts, stats.observation_failed_sends
+    );
 }

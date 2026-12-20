@@ -135,6 +135,9 @@ impl CertificateObserved {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "dev-context-only-utils"))]
+pub mod test_utils;
+
 #[cfg(test)]
 mod tests {
     use {

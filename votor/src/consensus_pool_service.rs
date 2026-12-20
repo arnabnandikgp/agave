@@ -708,6 +708,8 @@ fn root_block(root_bank: &Bank) -> Block {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    mod certificate_observation_linux;
     use {
         super::*,
         crate::tests::{get_cluster_info, new_vote_aggregate},
